@@ -2,15 +2,16 @@
 name: convert-share
 description: >
   ALWAYS use this skill whenever the user pastes, mentions, or shares a public
-  ChatGPT conversation link (chatgpt.com/share/..., chat.openai.com/share/...,
+  ChatGPT or Gemini conversation link (chatgpt.com/share/..., chat.openai.com/share/...,
+  share.gemini.google/..., gemini.google.com/share/..., g.co/gemini/share/...,
   or a saved ChatGPT share HTML page). Converts the shared chat into a clean
   Markdown (.md) document using the bundled converter. Also use when the user
-  asks to export, save, archive, or convert a ChatGPT share to Markdown.
+  asks to export, save, archive, or convert a ChatGPT or Gemini share to Markdown.
 ---
 
-# Convert ChatGPT share → Markdown
+# Convert ChatGPT or Gemini share → Markdown
 
-When the user provides a **ChatGPT share URL** or a saved share-page HTML file, convert it to Markdown immediately. Do not ask whether to convert — just do it.
+When the user provides a **ChatGPT or Gemini share URL** or a saved share-page HTML file, convert it to Markdown immediately. Do not ask whether to convert — just do it.
 
 ## Trigger patterns
 
@@ -18,6 +19,9 @@ Use this skill for any of:
 
 - `https://chatgpt.com/share/<id>`
 - `https://chat.openai.com/share/<id>`
+- `https://share.gemini.google/<token>`
+- `https://gemini.google.com/share/<id>`
+- `https://g.co/gemini/share/<id>`
 - A local HTML file saved from a ChatGPT share page
 - Requests like “export this chat”, “save as md”, “convert this share link”
 
@@ -28,7 +32,7 @@ Do **not** use this for private `/c/<id>` conversation URLs (those require login
 1. Extract the share URL (or HTML file path) from the user message.
 2. Choose an output path:
    - If the user specified a path, use it.
-   - Otherwise write `./<slug-or-chatgpt-share>.md` in the current project directory.
+   - Otherwise omit `-o` and let the converter choose a filename that is not in use.
 3. Run the bundled converter:
 
 ```bash
@@ -49,7 +53,7 @@ python "$env:CLAUDE_PLUGIN_ROOT\bin\chatgpt_share_md.py" "<SHARE_URL_OR_HTML>" -
 
 ## Failure recovery
 
-If the live fetch fails (HTTP error, bot protection, expired share):
+If a ChatGPT fetch fails (HTTP error, bot protection, expired share):
 
 1. Tell the user to open the share link in a private/incognito window.
 2. Ask them to save the page HTML (View Source → Save, or browser Save Page).

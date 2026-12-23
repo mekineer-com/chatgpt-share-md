@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a public ChatGPT share link (or saved share HTML) into Markdown."""
+"""Convert public ChatGPT and Gemini shares into Markdown."""
 
 from __future__ import annotations
 
@@ -17,6 +17,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from . import gemini
+else:  # The Claude plugin ships both files in its bin directory.
+    import gemini
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -30,10 +35,9 @@ ROLE_HEADINGS = {
     "tool": "Tool",
 }
 
-# ChatGPT embeds interactive widgets with private-use Unicode delimiters.
+# A marker such as memcite ends without a payload. Never cross a widget boundary.
 WIDGET_RE = re.compile(
-    "\ue200(?P<kind>[^\ue202]+)\ue202(?P<payload>.*?)\ue201",
-    re.DOTALL,
+    r"\ue200(?P<kind>[^\ue200-\ue202]+)(?:\ue202(?P<payload>[^\ue200\ue201]*))?\ue201"
 )
 
 
@@ -51,9 +55,9 @@ def normalize_share_url(url: str) -> str:
     path = parsed.path or ""
 
     if host in {"chatgpt.com", "www.chatgpt.com", "chat.openai.com", "www.chat.openai.com"}:
-        if "/share/" in path:
+        if re.fullmatch(r"/share/[^/]+/?", path):
             return urllib.parse.urlunparse(
-                ("https", host.removeprefix("www."), path, "", "", "")
+                ("https", host.removeprefix("www."), path.rstrip("/"), "", "", "")
             )
 
     raise ConvertError(
@@ -299,6 +303,12 @@ def find_shared_conversation(root: Any) -> dict[str, Any]:
 def clean_widget(kind: str, payload: str) -> str:
     kind = kind.strip()
     payload = payload.strip()
+    if kind == "url":
+        label, _, url = payload.partition("\ue202")
+        if not re.fullmatch(r"https?://[^\s<>\ue202]+", url):
+            return label
+        label = re.sub(r"([\\\[\]])", r"\\\1", label or url)
+        return f"[{label}](<{url}>)"
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
@@ -319,13 +329,42 @@ def clean_widget(kind: str, payload: str) -> str:
 
 def sanitize_text(text: str) -> str:
     cleaned = WIDGET_RE.sub(
-        lambda match: clean_widget(match.group("kind"), match.group("payload")),
+        lambda match: clean_widget(match.group("kind"), match.group("payload") or ""),
         text,
     )
     # Remove any leftover private-use markers.
     cleaned = re.sub("[\ue200-\ue202]", "", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
+    return cleaned.strip("\n")
+
+
+def cited_text(text: str, references: list) -> str:
+    """Use links only where the share points to this exact marker."""
+    sources: dict[str, int] = {}
+    refs = {ref.get("start_idx"): ref for ref in references
+            if isinstance(ref, dict) and isinstance(ref.get("start_idx"), int)}
+
+    def replace(match: re.Match) -> str:
+        ref = refs.get(match.start())
+        if (not ref or ref.get("matched_text") != match[0] or ref.get("end_idx") != match.end()
+                or ref.get("type") != "grouped_webpages"):
+            return match[0]
+        markers = []
+        for item in ref.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            for page in [item, *(item.get("supporting_websites") or [])]:
+                link = page.get("url") if isinstance(page, dict) else None
+                if isinstance(link, str) and re.fullmatch(r"https?://[^<>\s]+", link):
+                    number = sources.setdefault(link, len(sources) + 1)
+                    markers.append(f"[{number}]")
+        return "".join(dict.fromkeys(markers)) or match[0]
+
+    text = WIDGET_RE.sub(replace, text)
+    if sources:
+        text += "\n\n**Sources**\n\n" + "\n".join(
+            f"{number}. <{url}>" for url, number in sources.items()
+        )
+    return text
 
 
 def render_part(part: Any) -> str:
@@ -364,7 +403,7 @@ def extract_messages(
         if not isinstance(node, dict):
             continue
         message = node.get("message")
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or message.get("weight") == 0:
             continue
 
         metadata = message.get("metadata")
@@ -383,12 +422,17 @@ def extract_messages(
 
         content = message.get("content") or {}
         parts = content.get("parts") or []
+        if not parts and content.get("content_type") in {"code", "execution_output"}:
+            parts = [content.get("text")]
+        refs = metadata.get("content_references") if isinstance(metadata, dict) else None
+        if role == "assistant" and isinstance(refs, list) and len(parts) == 1 and isinstance(parts[0], str):
+            parts = [cited_text(parts[0], refs)]
         text = "\n".join(
             rendered
-            for rendered in (render_part(part).strip() for part in parts)
+            for rendered in (render_part(part) for part in parts)
             if rendered
-        ).strip()
-        if not text:
+        ).strip("\n")
+        if not text.strip():
             continue
 
         messages.append(
@@ -498,6 +542,12 @@ def convert_conversation_to_markdown(
     if not messages:
         raise ConvertError("Conversation payload found, but it contained no messages.")
 
+    return render_conversation(conversation, messages, source)
+
+
+def render_conversation(
+    conversation: dict[str, Any], messages: list[dict[str, Any]], source: str | None,
+) -> tuple[str, dict[str, Any]]:
     markdown = build_markdown(conversation, messages, source)
     title = conversation.get("title") or "ChatGPT conversation"
     metadata = {
@@ -521,7 +571,13 @@ def convert_source(
 ) -> tuple[str, dict[str, Any]]:
     """Convert a URL or a file path into Markdown and metadata."""
     if is_url(source):
+        if urllib.parse.urlsplit(source).netloc.lower() in gemini.HOSTS:
+            try:
+                return render_conversation(*gemini.read_share(source, timeout))
+            except (ValueError, OSError, http.client.HTTPException) as exc:
+                raise ConvertError(f"Could not read Gemini share: {exc}") from exc
         source_url = normalize_share_url(source)
+        extract_share_id(source_url)
         try:
             conversation = fetch_share_json(source_url, timeout)
             return convert_conversation_to_markdown(
@@ -552,7 +608,7 @@ def convert_source(
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Convert a public ChatGPT share URL (or saved share HTML) "
+            "Convert a public ChatGPT or Gemini URL (or saved ChatGPT HTML) "
             "into a Markdown document, or run the web interface."
         )
     )
@@ -560,7 +616,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "source",
         nargs="?",
         default=None,
-        help="ChatGPT share URL or path to a saved share-page HTML file",
+        help="ChatGPT or Gemini share URL or path to a saved ChatGPT HTML file",
     )
     parser.add_argument(
         "--serve",
@@ -569,8 +625,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Host to bind the web server (default: 0.0.0.0)",
+        default="127.0.0.1",
+        help="Host to bind the web server (default: 127.0.0.1)",
     )
     parser.add_argument(
         "--port",
@@ -616,6 +672,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
 
     if args.serve:
+        if not __package__:
+            print("Use the installed chat-share-md command for --serve.", file=sys.stderr)
+            return 1
         from .web import start_server
 
         return start_server(host=args.host, port=args.port)
@@ -638,23 +697,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.output:
             out_path = Path(args.output).expanduser().resolve()
+            if args.json and out_path.suffix.lower() == ".json":
+                raise ConvertError("Choose a Markdown filename with --json.")
         else:
             out_path = Path.cwd() / f"{metadata['slug']}.md"
+            index = 1
+            while out_path.exists() or (args.json and out_path.with_suffix(".json").exists()):
+                index += 1
+                out_path = Path.cwd() / f"{metadata['slug']}-{index}.md"
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(markdown, encoding="utf-8")
+        mode = "w" if args.output else "x"
+        with out_path.open(mode, encoding="utf-8") as file:
+            file.write(markdown)
         print(f"Wrote {out_path} ({len(metadata['messages'])} messages)")
 
         if args.json:
             json_path = out_path.with_suffix(".json")
-            json_path.write_text(
-                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            with json_path.open(mode, encoding="utf-8") as file:
+                json.dump(metadata, file, ensure_ascii=False, indent=2)
+                file.write("\n")
             print(f"Wrote {json_path}")
 
         return 0
-    except ConvertError as exc:
+    except (ConvertError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

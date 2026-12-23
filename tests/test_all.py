@@ -385,7 +385,7 @@ class TestWebServer(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn("text/html", resp.headers.get("Content-Type", ""))
             body = resp.read().decode("utf-8")
-            self.assertIn("ChatGPT vers Markdown", body)
+            self.assertIn("ChatGPT et Gemini vers Markdown", body)
             self.assertIn("id=\"url-input\"", body)
 
     def test_get_health(self):
@@ -444,6 +444,17 @@ class TestWebServer(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertIn("Synthetic tool output", data["markdown"])
         self.assertEqual(data["metadata"]["messages"][0]["role"], "tool")
+
+    def test_api_rejects_local_paths_without_reading_them(self):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/convert",
+            data=json.dumps({"url": "saved.html"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with patch.object(converter, "read_source") as read, self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        self.assertEqual(error.exception.code, 422)
+        read.assert_not_called()
 
     def test_post_convert_invalid_url(self):
         url = f"http://127.0.0.1:{self.port}/api/convert"

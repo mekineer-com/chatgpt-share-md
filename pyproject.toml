@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chatgpt-share-md"
 version = "0.1.0"
-description = "Convert public ChatGPT share links into clean Markdown documents."
+description = "Convert public ChatGPT and Gemini share links into clean Markdown documents."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -35,11 +35,12 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/schneiderjoseph/chatgpt-share-md"
-Issues = "https://github.com/schneiderjoseph/chatgpt-share-md/issues"
-Repository = "https://github.com/schneiderjoseph/chatgpt-share-md"
+Homepage = "https://github.com/mekineer-com/chatgpt-share-md"
+Issues = "https://github.com/mekineer-com/chatgpt-share-md/issues"
+Repository = "https://github.com/mekineer-com/chatgpt-share-md"
 
 [project.scripts]
+chat-share-md = "chatgpt_share_md.converter:run"
 chatgpt-share-md = "chatgpt_share_md.converter:run"
 chatgpt-share-md-server = "chatgpt_share_md.web:start_server"
 

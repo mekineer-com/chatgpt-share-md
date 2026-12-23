@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .converter import ConvertError, convert_html_to_markdown, convert_source
+from .converter import ConvertError, convert_html_to_markdown, convert_source, is_url
 
 HTML_TEMPLATE_PATH = Path(__file__).parent / "template.html"
 
@@ -126,12 +126,14 @@ class WebHandler(BaseHTTPRequestHandler):
                         include_tools=include_tools,
                         include_system=include_system,
                     )
-                else:
+                elif is_url(url):
                     markdown, metadata = convert_source(
                         url,
                         include_tools=include_tools,
                         include_system=include_system,
                     )
+                else:
+                    raise ConvertError("Expected a public ChatGPT share URL or Gemini link.")
 
                 self._send_json(
                     200,
@@ -159,7 +161,7 @@ class WebHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
-def start_server(host: str = "0.0.0.0", port: int = 8080) -> int:
+def start_server(host: str = "127.0.0.1", port: int = 8080) -> int:
     server = ThreadingHTTPServer((host, port), WebHandler)
     print(f"ChatGPT-to-Markdown web interface running at http://{host}:{port}/")
     print("Press Ctrl+C to stop.")

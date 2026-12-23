@@ -1,27 +1,32 @@
 # chatgpt-share-md
 
-Convert a **public ChatGPT share link** into a clean Markdown document.
+Save a **public ChatGPT or Gemini conversation** as Markdown, with optional JSON.
+Use the command line, the local web interface, or the Claude Code plugin.
+
+This standalone fork of [Schneider Joseph's chatgpt-share-md](https://github.com/schneiderjoseph/chatgpt-share-md)
+uses Python 3.10+ and its standard library. From the checkout:
 
 ```bash
-chatgpt-share-md "https://chatgpt.com/share/<id>"
+python -m chatgpt_share_md "https://chatgpt.com/share/<id>"
+python -m chatgpt_share_md "https://share.gemini.google/<token>"
 ```
 
-Zero dependencies. Python 3.10+.
-
-This repository is also a **Claude Code plugin marketplace**.
+After installation, `chat-share-md` and `chatgpt-share-md` run the same converter.
+Gemini also accepts `https://gemini.google.com/share/<id>` and `https://g.co/gemini/share/<id>`.
 
 ## Claude Code plugin
 
 Install the marketplace, then the plugin:
 
 ```shell
-/plugin marketplace add schneiderjoseph/chatgpt-share-md
-/plugin install chatgpt-share-md@chatgpt-share-md
+/plugin marketplace add mekineer-com/chatgpt-share-md
+/plugin install chatgpt-share-md@chat-share-md
 ```
 
 If the install summary asks for it, run `/reload-plugins`.
 
-Once enabled, Claude Code should **always** use the plugin skill when you paste a ChatGPT share URL (`chatgpt.com/share/...` or `chat.openai.com/share/...`) and convert it to a `.md` file.
+Paste a public ChatGPT or Gemini share URL. The plugin includes both readers,
+so the Python package does not need to be installed separately.
 
 Manual skill:
 
@@ -34,10 +39,6 @@ Local plugin test (no marketplace):
 ```bash
 claude --plugin-dir ./plugins/chatgpt-share-md
 ```
-
-## Why
-
-Shared ChatGPT pages (`chatgpt.com/share/...`) are awkward to archive. This Python CLI acquires the public share conversation through JSON or embedded HTML data and writes readable Markdown (and optional JSON).
 
 ## Install (Python CLI)
 
@@ -61,7 +62,9 @@ python -m chatgpt_share_md --serve --port 8080
 chatgpt-share-md-server
 ```
 
-Open `http://localhost:8080` in your browser to paste a ChatGPT share link, preview the result, copy the Markdown in one click, or download the `.md` file.
+Open `http://localhost:8080` in your browser. Paste a ChatGPT or Gemini link
+to preview, copy or download the Markdown. The server listens on your computer
+only, unless you choose another address with `--host`.
 
 You can also call the API programmatically:
 
@@ -74,7 +77,7 @@ curl -X POST http://localhost:8080/api/convert \
 ## Usage
 
 ```bash
-# Write <slugified-title>.md in the current directory
+# Write <slugified-title>.md. Repeated titles get numbered filenames.
 chatgpt-share-md "https://chatgpt.com/share/6a793ced-ed18-83ea-b2e6-66d3cf2917fb"
 
 # Choose the output path
@@ -125,11 +128,13 @@ Interactive ChatGPT widgets (entity chips, image carousels, citations) are clean
 
 ## How it works
 
-1. For live public share URLs, the Python CLI and web API first attempt the unauthenticated share JSON representation at `https://chatgpt.com/backend-api/share/<id>`. This undocumented endpoint is an implementation detail, not an official supported OpenAI API.
+1. For ChatGPT links the converter first asks for the public conversation as JSON.
 2. Expected network, JSON, or schema failures fall back to fetching the share HTML and using the existing React Router stream parser (`__reactRouterContext.streamController.enqueue(...)`), including legacy `__NEXT_DATA__` support and indexed JSON graph decoding.
 3. Read `linear_conversation` through the same message extraction and Markdown renderer. Explicitly visually hidden messages are excluded even with system/tool inclusion enabled.
 
-Saved local HTML uses the existing HTML parser and remains offline. The timeout applies to each request separately. The standalone Claude plugin converter is unchanged.
+Gemini links use the public conversation data requested by the share page.
+The reader selects the published draft and lists the sources cited in it.
+Saved ChatGPT HTML is read offline. The timeout applies to each request separately.
 
 ## Repository layout
 
@@ -143,18 +148,20 @@ chatgpt_share_md/                 # Python package / CLI
 
 - Works with **public** share links only.
 - Private `/c/...` conversations and authenticated pages are not supported.
-- If a live fetch fails (bot protection, expired link), open the share URL in a private window, save the page HTML, and pass the file to the CLI.
+- If a ChatGPT fetch fails, save the share page's HTML and pass the file to the CLI.
 - Generated images / attachments are not downloaded; only text content is exported.
 
 ## Development
 
 ```bash
 python -m chatgpt_share_md --help
-pip install -e .
+python -m unittest discover -s tests
 claude plugin validate .
 ```
 
-No third-party runtime dependencies — stdlib only.
+The Claude plugin ships separately. After editing the readers, copy
+`chatgpt_share_md/converter.py` to `plugins/chatgpt-share-md/bin/chatgpt_share_md.py`
+and `chatgpt_share_md/gemini.py` to the same directory as `gemini.py`. Tests check both copies.
 
 ## License
 

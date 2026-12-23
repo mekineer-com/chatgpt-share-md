@@ -1,4 +1,4 @@
-"""Convert public ChatGPT share links into Markdown documents."""
+"""Convert public ChatGPT and Gemini share links into Markdown documents."""
 
 from .converter import (
     ConvertError,

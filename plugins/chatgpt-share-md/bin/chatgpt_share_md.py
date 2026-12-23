@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a public ChatGPT share link (or saved share HTML) into Markdown."""
+"""Convert public ChatGPT and Gemini shares into Markdown."""
 
 from __future__ import annotations
 
@@ -15,7 +15,12 @@ import urllib.parse
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+
+if __package__:
+    from . import gemini
+else:  # The Claude plugin ships both files in its bin directory.
+    import gemini
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -30,10 +35,9 @@ ROLE_HEADINGS = {
     "tool": "Tool",
 }
 
-# ChatGPT embeds interactive widgets with private-use Unicode delimiters.
+# A marker such as memcite ends without a payload. Never cross a widget boundary.
 WIDGET_RE = re.compile(
-    "\ue200(?P<kind>[^\ue202]+)\ue202(?P<payload>.*?)\ue201",
-    re.DOTALL,
+    r"\ue200(?P<kind>[^\ue200-\ue202]+)(?:\ue202(?P<payload>[^\ue200\ue201]*))?\ue201"
 )
 
 
@@ -51,7 +55,7 @@ def normalize_share_url(url: str) -> str:
     path = parsed.path or ""
 
     if host in {"chatgpt.com", "www.chatgpt.com", "chat.openai.com", "www.chat.openai.com"}:
-        if re.fullmatch(r"/share/[A-Za-z0-9_-]+/?", path):
+        if re.fullmatch(r"/share/[^/]+/?", path):
             return urllib.parse.urlunparse(
                 ("https", host.removeprefix("www."), path.rstrip("/"), "", "", "")
             )
@@ -62,12 +66,13 @@ def normalize_share_url(url: str) -> str:
     )
 
 
-def fetch_text(url: str, timeout: int, accept: str) -> str:
+def fetch_html(url: str, timeout: int) -> str:
+    url = normalize_share_url(url)
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": USER_AGENT,
-            "Accept": accept,
+            "Accept": "text/html,application/xhtml+xml",
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
@@ -76,41 +81,87 @@ def fetch_text(url: str, timeout: int, accept: str) -> str:
             charset = response.headers.get_content_charset() or "utf-8"
             return response.read().decode(charset, errors="replace")
     except urllib.error.HTTPError as exc:
-        raise ConvertError(f"HTTP {exc.code} while fetching {url}") from exc
-    except (OSError, http.client.HTTPException) as exc:
-        raise ConvertError(f"Could not fetch URL: {exc}") from exc
+        raise ConvertError(f"HTTP {exc.code} while fetching HTML.") from exc
+    except (urllib.error.URLError, http.client.IncompleteRead, ConnectionResetError) as exc:
+        raise ConvertError("Network error while fetching HTML.") from exc
+    except TimeoutError as exc:
+        raise ConvertError("Timed out while fetching HTML.") from exc
+
+
+def extract_share_id(url: str) -> str:
+    """Extract one path segment from a supported public share URL."""
+    path = urllib.parse.urlparse(normalize_share_url(url)).path
+    match = re.fullmatch(r"/share/([^/]+)/?", path)
+    if not match:
+        raise ConvertError("Expected a /share/<id> path for public share JSON.")
+    share_id = urllib.parse.unquote(match.group(1))
+    if share_id in {".", ".."} or any(
+        char in "/\\" or ord(char) < 32 or ord(char) == 127 for char in share_id
+    ):
+        raise ConvertError("Invalid share identifier for public share JSON.")
+    return share_id
+
+
+def validate_direct_conversation(payload: Any) -> dict[str, Any]:
+    """Check fields consumed by the pipeline without requiring optional metadata."""
+    error = "Unsupported public share JSON schema."
+    if not isinstance(payload, dict) or not isinstance(payload.get("linear_conversation"), list):
+        raise ConvertError(error)
+    if payload.get("title") is not None and not isinstance(payload["title"], str):
+        raise ConvertError(error)
+    for node in payload["linear_conversation"]:
+        if not isinstance(node, dict):
+            raise ConvertError(error)
+        message = node.get("message")
+        if message is None:  # Root/placeholder nodes need not contain a message.
+            continue
+        if not isinstance(message, dict):
+            raise ConvertError(error)
+        author = message.get("author") or {}
+        content = message.get("content") or {}
+        if not isinstance(author, dict) or not isinstance(content, dict):
+            raise ConvertError(error)
+        if any(
+            author.get(key) is not None and not isinstance(author[key], str)
+            for key in ("role", "name")
+        ):
+            raise ConvertError(error)
+        if content.get("parts") is not None and not isinstance(content["parts"], list):
+            raise ConvertError(error)
+    return payload
+
+
+def fetch_share_json(url: str, timeout: int) -> dict[str, Any]:
+    """Fetch the internal public endpoint; callers must retain HTML fallback."""
+    share_id = extract_share_id(url)
+    endpoint = "https://chatgpt.com/backend-api/share/" + urllib.parse.quote(share_id, safe="")
+    request = urllib.request.Request(
+        endpoint,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raise ConvertError(f"HTTP {exc.code} from public share JSON.") from exc
+    except (urllib.error.URLError, http.client.IncompleteRead, ConnectionResetError) as exc:
+        raise ConvertError("Network error while fetching public share JSON.") from exc
+    except TimeoutError as exc:
+        raise ConvertError("Timed out while fetching public share JSON.") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConvertError("Public share endpoint returned invalid JSON.") from exc
+    return validate_direct_conversation(payload)
 
 
 def read_source(source: str, timeout: int) -> tuple[str, str | None]:
     if is_url(source):
         url = normalize_share_url(source)
-        return fetch_text(url, timeout, "text/html,application/xhtml+xml"), url
+        return fetch_html(url, timeout), url
 
     path = Path(source).expanduser().resolve()
     if not path.is_file():
         raise ConvertError(f"File not found: {path}")
     return path.read_text(encoding="utf-8", errors="replace"), None
-
-
-def conversations(source: str, timeout: int) -> Iterator[tuple[dict[str, Any], str | None]]:
-    # Public pages can be empty shells. Only fetch HTML if JSON yields no usable messages.
-    if is_url(source):
-        url = normalize_share_url(source)
-        share_id = url.rsplit("/", 1)[1]
-        try:
-            data = json.loads(fetch_text(
-                f"https://chatgpt.com/backend-api/share/{share_id}", timeout, "application/json"
-            ))
-        except (ConvertError, json.JSONDecodeError):
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("linear_conversation"), list):
-            if data.get("title") is None or isinstance(data["title"], str):
-                yield data, url
-
-    html, url = read_source(source, timeout)
-    payload = load_indexed_payload(extract_stream_chunks(html))
-    root = resolve_indexed_payload(payload) if isinstance(payload, list) else payload
-    yield find_shared_conversation(root), url
 
 
 def extract_stream_chunks(html: str) -> list[str]:
@@ -252,6 +303,12 @@ def find_shared_conversation(root: Any) -> dict[str, Any]:
 def clean_widget(kind: str, payload: str) -> str:
     kind = kind.strip()
     payload = payload.strip()
+    if kind == "url":
+        label, _, url = payload.partition("\ue202")
+        if not re.fullmatch(r"https?://[^\s<>\ue202]+", url):
+            return label
+        label = re.sub(r"([\\\[\]])", r"\\\1", label or url)
+        return f"[{label}](<{url}>)"
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
@@ -272,13 +329,42 @@ def clean_widget(kind: str, payload: str) -> str:
 
 def sanitize_text(text: str) -> str:
     cleaned = WIDGET_RE.sub(
-        lambda match: clean_widget(match.group("kind"), match.group("payload")),
+        lambda match: clean_widget(match.group("kind"), match.group("payload") or ""),
         text,
     )
     # Remove any leftover private-use markers.
     cleaned = re.sub("[\ue200-\ue202]", "", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
+    return cleaned.strip("\n")
+
+
+def cited_text(text: str, references: list) -> str:
+    """Use links only where the share points to this exact marker."""
+    sources: dict[str, int] = {}
+    refs = {ref.get("start_idx"): ref for ref in references
+            if isinstance(ref, dict) and isinstance(ref.get("start_idx"), int)}
+
+    def replace(match: re.Match) -> str:
+        ref = refs.get(match.start())
+        if (not ref or ref.get("matched_text") != match[0] or ref.get("end_idx") != match.end()
+                or ref.get("type") != "grouped_webpages"):
+            return match[0]
+        markers = []
+        for item in ref.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            for page in [item, *(item.get("supporting_websites") or [])]:
+                link = page.get("url") if isinstance(page, dict) else None
+                if isinstance(link, str) and re.fullmatch(r"https?://[^<>\s]+", link):
+                    number = sources.setdefault(link, len(sources) + 1)
+                    markers.append(f"[{number}]")
+        return "".join(dict.fromkeys(markers)) or match[0]
+
+    text = WIDGET_RE.sub(replace, text)
+    if sources:
+        text += "\n\n**Sources**\n\n" + "\n".join(
+            f"{number}. <{url}>" for url, number in sources.items()
+        )
+    return text
 
 
 def render_part(part: Any) -> str:
@@ -315,40 +401,38 @@ def extract_messages(
 
     for node in nodes:
         if not isinstance(node, dict):
-            return []
-        message = node.get("message")
-        if message is None:  # Root and placeholder nodes have no message.
             continue
-        if not isinstance(message, dict):
-            return []
+        message = node.get("message")
+        if not isinstance(message, dict) or message.get("weight") == 0:
+            continue
 
         metadata = message.get("metadata")
-        if isinstance(metadata, dict) and metadata.get("is_visually_hidden_from_conversation") is True:
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("is_visually_hidden_from_conversation") is True
+        ):
             continue
 
         author = message.get("author") or {}
-        if not isinstance(author, dict):
-            return []
         role = author.get("role") or author.get("name") or "unknown"
-        if not isinstance(role, str):
-            return []
         if role == "tool" and not include_tools:
             continue
         if role == "system" and not include_system:
             continue
 
         content = message.get("content") or {}
-        if not isinstance(content, dict):
-            return []
         parts = content.get("parts") or []
-        if not isinstance(parts, list):
-            return []
+        if not parts and content.get("content_type") in {"code", "execution_output"}:
+            parts = [content.get("text")]
+        refs = metadata.get("content_references") if isinstance(metadata, dict) else None
+        if role == "assistant" and isinstance(refs, list) and len(parts) == 1 and isinstance(parts[0], str):
+            parts = [cited_text(parts[0], refs)]
         text = "\n".join(
             rendered
-            for rendered in (render_part(part).strip() for part in parts)
+            for rendered in (render_part(part) for part in parts)
             if rendered
-        ).strip()
-        if not text:
+        ).strip("\n")
+        if not text.strip():
             continue
 
         messages.append(
@@ -421,16 +505,134 @@ def default_output_path(conversation: dict[str, Any], output_dir: Path) -> Path:
     return output_dir / f"{slugify(title)}.md"
 
 
+def convert_html_to_markdown(
+    html: str,
+    source: str | None = None,
+    *,
+    include_tools: bool = False,
+    include_system: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Convert raw share HTML into Markdown and metadata."""
+    chunks = extract_stream_chunks(html)
+    payload = load_indexed_payload(chunks)
+    root = (
+        resolve_indexed_payload(payload)
+        if isinstance(payload, list)
+        else payload
+    )
+    conversation = find_shared_conversation(root)
+    return convert_conversation_to_markdown(
+        conversation, source, include_tools=include_tools, include_system=include_system
+    )
+
+
+def convert_conversation_to_markdown(
+    conversation: dict[str, Any],
+    source: str | None = None,
+    *,
+    include_tools: bool = False,
+    include_system: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Share extraction, rendering, and export metadata across acquisition paths."""
+    messages = extract_messages(
+        conversation,
+        include_tools=include_tools,
+        include_system=include_system,
+    )
+    if not messages:
+        raise ConvertError("Conversation payload found, but it contained no messages.")
+
+    return render_conversation(conversation, messages, source)
+
+
+def render_conversation(
+    conversation: dict[str, Any], messages: list[dict[str, Any]], source: str | None,
+) -> tuple[str, dict[str, Any]]:
+    markdown = build_markdown(conversation, messages, source)
+    title = conversation.get("title") or "ChatGPT conversation"
+    metadata = {
+        "title": title,
+        "slug": slugify(title),
+        "source": source,
+        "conversation_id": conversation.get("conversation_id"),
+        "created_at": format_timestamp(conversation.get("create_time")),
+        "updated_at": format_timestamp(conversation.get("update_time")),
+        "messages": messages,
+    }
+    return markdown, metadata
+
+
+def convert_source(
+    source: str,
+    timeout: int = 30,
+    *,
+    include_tools: bool = False,
+    include_system: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Convert a URL or a file path into Markdown and metadata."""
+    if is_url(source):
+        if urllib.parse.urlsplit(source).netloc.lower() in gemini.HOSTS:
+            try:
+                return render_conversation(*gemini.read_share(source, timeout))
+            except (ValueError, OSError, http.client.HTTPException) as exc:
+                raise ConvertError(f"Could not read Gemini share: {exc}") from exc
+        source_url = normalize_share_url(source)
+        extract_share_id(source_url)
+        try:
+            conversation = fetch_share_json(source_url, timeout)
+            return convert_conversation_to_markdown(
+                conversation, source_url,
+                include_tools=include_tools, include_system=include_system,
+            )
+        except ConvertError as json_error:
+            try:
+                html = fetch_html(source_url, timeout)
+                return convert_html_to_markdown(
+                    html, source_url,
+                    include_tools=include_tools, include_system=include_system,
+                )
+            except ConvertError as html_error:
+                raise ConvertError(
+                    f"Both strategies failed: JSON: {json_error} HTML: {html_error}"
+                ) from None
+
+    html, source_url = read_source(source, timeout)
+    return convert_html_to_markdown(
+        html,
+        source=source_url or source,
+        include_tools=include_tools,
+        include_system=include_system,
+    )
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Convert a public ChatGPT share URL (or saved share HTML) "
-            "into a Markdown document."
+            "Convert a public ChatGPT or Gemini URL (or saved ChatGPT HTML) "
+            "into a Markdown document, or run the web interface."
         )
     )
     parser.add_argument(
         "source",
-        help="ChatGPT share URL or path to a saved share-page HTML file",
+        nargs="?",
+        default=None,
+        help="ChatGPT or Gemini share URL or path to a saved ChatGPT HTML file",
+    )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the web server UI",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host to bind the web server (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8080,
+        help="Port to bind the web server (default: 8080)",
     )
     parser.add_argument(
         "-o",
@@ -469,19 +671,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
 
-    try:
-        for conversation, source_url in conversations(args.source, args.timeout):
-            messages = extract_messages(
-                conversation,
-                include_tools=args.include_tools,
-                include_system=args.include_system,
-            )
-            if messages:
-                break
-        else:
-            raise ConvertError("Conversation payload found, but it contained no messages.")
+    if args.serve:
+        if not __package__:
+            print("Use the installed chat-share-md command for --serve.", file=sys.stderr)
+            return 1
+        from .web import start_server
 
-        markdown = build_markdown(conversation, messages, source_url or args.source)
+        return start_server(host=args.host, port=args.port)
+
+    if not args.source:
+        print("error: source argument is required (or use --serve to start web UI)", file=sys.stderr)
+        return 1
+
+    try:
+        markdown, metadata = convert_source(
+            args.source,
+            timeout=args.timeout,
+            include_tools=args.include_tools,
+            include_system=args.include_system,
+        )
 
         if args.stdout:
             sys.stdout.write(markdown)
@@ -489,31 +697,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.output:
             out_path = Path(args.output).expanduser().resolve()
+            if args.json and out_path.suffix.lower() == ".json":
+                raise ConvertError("Choose a Markdown filename with --json.")
         else:
-            out_path = default_output_path(conversation, Path.cwd())
+            out_path = Path.cwd() / f"{metadata['slug']}.md"
+            index = 1
+            while out_path.exists() or (args.json and out_path.with_suffix(".json").exists()):
+                index += 1
+                out_path = Path.cwd() / f"{metadata['slug']}-{index}.md"
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(markdown, encoding="utf-8")
-        print(f"Wrote {out_path} ({len(messages)} messages)")
+        mode = "w" if args.output else "x"
+        with out_path.open(mode, encoding="utf-8") as file:
+            file.write(markdown)
+        print(f"Wrote {out_path} ({len(metadata['messages'])} messages)")
 
         if args.json:
             json_path = out_path.with_suffix(".json")
-            document = {
-                "title": conversation.get("title"),
-                "source": source_url or args.source,
-                "conversation_id": conversation.get("conversation_id"),
-                "created_at": format_timestamp(conversation.get("create_time")),
-                "updated_at": format_timestamp(conversation.get("update_time")),
-                "messages": messages,
-            }
-            json_path.write_text(
-                json.dumps(document, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            with json_path.open(mode, encoding="utf-8") as file:
+                json.dump(metadata, file, ensure_ascii=False, indent=2)
+                file.write("\n")
             print(f"Wrote {json_path}")
 
         return 0
-    except ConvertError as exc:
+    except (ConvertError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

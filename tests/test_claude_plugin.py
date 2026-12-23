@@ -1,6 +1,7 @@
 import io
 import json
 import runpy
+import sys
 import unittest
 from contextlib import redirect_stdout
 from email.message import Message
@@ -9,7 +10,8 @@ from unittest.mock import patch
 
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins/chatgpt-share-md/bin/chatgpt_share_md.py"
-main = runpy.run_path(str(PLUGIN))["main"]
+with patch.object(sys, "path", [str(PLUGIN.parent), *sys.path]):
+    main = runpy.run_path(str(PLUGIN))["main"]
 
 URL = "https://chatgpt.com/share/first"
 DATA = {"linear_conversation": [
@@ -20,6 +22,11 @@ DATA = {"linear_conversation": [
 
 
 class ClaudePluginTests(unittest.TestCase):
+    def test_bundled_readers_match_the_package(self):
+        package = PLUGIN.parents[3] / "chatgpt_share_md"
+        self.assertEqual(PLUGIN.read_bytes(), (package / "converter.py").read_bytes())
+        self.assertEqual((PLUGIN.parent / "gemini.py").read_bytes(), (package / "gemini.py").read_bytes())
+
     def convert(self, *responses):
         output = io.StringIO()
         for response in responses:

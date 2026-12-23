@@ -1,29 +1,40 @@
 {
-  "name": "chatgpt-share-md",
+  "name": "chat-share-md",
   "owner": {
-    "name": "Schneider Joseph",
-    "url": "https://github.com/schneiderjoseph"
+    "name": "mekineer-com",
+    "url": "https://github.com/mekineer-com"
   },
   "metadata": {
-    "description": "Convert public ChatGPT share links into clean Markdown documents.",
+    "description": "Convert public ChatGPT and Gemini conversations to Markdown with Python 3.10 or newer.",
     "version": "1.0.0"
   },
   "plugins": [
     {
       "name": "chatgpt-share-md",
       "source": "./plugins/chatgpt-share-md",
-      "description": "Always convert ChatGPT share links (chatgpt.com/share/...) into Markdown files.",
+      "description": "Convert public ChatGPT and Gemini conversations to Markdown with Python 3.10 or newer.",
       "version": "1.0.1",
       "author": {
         "name": "Schneider Joseph",
         "url": "https://github.com/schneiderjoseph"
       },
-      "homepage": "https://github.com/schneiderjoseph/chatgpt-share-md",
-      "repository": "https://github.com/schneiderjoseph/chatgpt-share-md",
+      "homepage": "https://github.com/mekineer-com/chatgpt-share-md",
+      "repository": "https://github.com/mekineer-com/chatgpt-share-md",
       "license": "MIT",
-      "keywords": ["chatgpt", "markdown", "share", "export", "conversation"],
+      "keywords": [
+        "chatgpt",
+        "markdown",
+        "share",
+        "export",
+        "conversation",
+        "gemini"
+      ],
       "category": "productivity",
-      "tags": ["chatgpt", "markdown", "export"]
+      "tags": [
+        "chatgpt",
+        "markdown",
+        "export"
+      ]
     }
   ]
 }
