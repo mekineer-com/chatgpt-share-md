@@ -422,7 +422,10 @@ def extract_messages(
 
         content = message.get("content") or {}
         parts = content.get("parts") or []
-        if not parts and content.get("content_type") in {"code", "execution_output"}:
+        tool_text = not parts and content.get("content_type") in {"code", "execution_output"}
+        if tool_text:
+            if not include_tools:
+                continue
             parts = [content.get("text")]
         refs = metadata.get("content_references") if isinstance(metadata, dict) else None
         if role == "assistant" and isinstance(refs, list) and len(parts) == 1 and isinstance(parts[0], str):
@@ -434,6 +437,10 @@ def extract_messages(
         ).strip("\n")
         if not text.strip():
             continue
+        if tool_text:
+            longest = max(map(len, re.findall(r"`+", text)), default=0)
+            fence = "`" * max(3, longest + 1)
+            text = f"{fence}\n{text}\n{fence}"
 
         messages.append(
             {

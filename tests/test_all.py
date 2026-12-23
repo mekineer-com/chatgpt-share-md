@@ -3,6 +3,8 @@
 import http.client
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 import threading
 import urllib.error
@@ -21,7 +23,7 @@ from chatgpt_share_md.converter import (
     normalize_share_url,
     slugify,
 )
-from chatgpt_share_md.web import WebHandler
+from chatgpt_share_md.web import HTML_TEMPLATE_PATH, WebHandler
 
 
 # Minimal HTML fixture mimicking the React Router stream payload
@@ -387,6 +389,47 @@ class TestWebServer(unittest.TestCase):
             body = resp.read().decode("utf-8")
             self.assertIn("ChatGPT et Gemini vers Markdown", body)
             self.assertIn("id=\"url-input\"", body)
+
+    @unittest.skipUnless(shutil.which("node"), "requires a JavaScript runtime")
+    def test_collapsed_html_does_not_override_url(self):
+        script = HTML_TEMPLATE_PATH.read_text(encoding="utf-8").split("<script>")[-1].split("</script>")[0]
+        harness = """
+            const elements = {};
+            const document = {getElementById(id) {
+              return elements[id] ??= {
+                value: '', checked: false, style: {}, focus() {}, scrollIntoView() {},
+                addEventListener(event, callback) { this[event] = callback; },
+                classList: {
+                  toggle(name) { this[name] = !this[name]; },
+                  contains(name) { return !!this[name]; }
+                }
+              };
+            }};
+            const fetch = (_, request) => {
+              console.log(request.body);
+              return {ok: true, json: () => ({success: true, markdown: 'Converted'})};
+            };
+        """
+        actions = """
+            const submit = () => form.submit({preventDefault() {}});
+            toggleFallbackBtn.click();
+            htmlInput.value = '<html>First</html>';
+            await submit();
+            toggleFallbackBtn.click();
+            urlInput.value = 'https://chatgpt.com/share/second';
+            await submit();
+            urlInput.value = '';
+            await submit();
+            toggleFallbackBtn.click();
+            await submit();
+        """
+        result = subprocess.run(["node", "--input-type=module"], input=harness + script + actions,
+                                text=True, stdout=subprocess.PIPE, check=True)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"html": "<html>First</html>", "include_tools": False},
+            {"url": "https://chatgpt.com/share/second", "include_tools": False},
+            {"html": "<html>First</html>", "include_tools": False},
+        ])
 
     def test_get_health(self):
         url = f"http://127.0.0.1:{self.port}/health"

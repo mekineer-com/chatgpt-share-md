@@ -770,7 +770,7 @@
       errorBox.textContent = '';
 
       const url = urlInput.value.trim();
-      const html = htmlInput.value.trim();
+      const html = fallbackBox.classList.contains('open') ? htmlInput.value.trim() : '';
       const includeTools = document.getElementById('include-tools').checked;
 
       if (!url && !html) {

@@ -47,15 +47,20 @@ class ShareTests(unittest.TestCase):
         self.assertEqual(sanitize_text(text), "See [Acme Tools](<https://example.org/tools>) today.")
 
     def test_deactivated_text_and_indented_code(self):
-        def entry(weight, data):
-            return {"message": {"author": {"role": "assistant"}, "weight": weight, "content": data}}
+        def entry(weight, data, role="assistant"):
+            return {"message": {"author": {"role": role}, "weight": weight, "content": data}}
+        answer = "    keep\n\n\n    spacing"
+        code = "# add\nprint(2+2)\n# ```"
         chat = {"linear_conversation": [
             entry(0, {"parts": ["discarded"]}),
-            entry(1, {"parts": ["    keep\n\n\n    spacing"]}),
-            entry(1, {"content_type": "code", "text": "print(1)"}),
+            entry(1, {"content_type": "code", "text": code}),
+            entry(1, {"content_type": "execution_output", "text": "4"}, "tool"),
+            entry(1, {"parts": [answer]}),
         ]}
+        messages = extract_messages(chat, include_tools=False, include_system=False)
+        self.assertEqual([m["content"] for m in messages], [answer])
         messages = extract_messages(chat, include_tools=True, include_system=False)
-        self.assertEqual([m["content"] for m in messages], ["    keep\n\n\n    spacing", "print(1)"])
+        self.assertEqual([m["content"] for m in messages], [f"````\n{code}\n````", "```\n4\n```", answer])
 
 
 class GeminiTests(unittest.TestCase):
